@@ -28,6 +28,7 @@ apps/aecore/priv/
 
 # Ignore Cuckoo c_src
 apps/aecore/src/cuckoo/c_src/
+apps/aecore/src/c_src/
 
 # Ignore Logs created by aecore
 apps/aecore/logs

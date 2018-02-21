@@ -104,7 +104,8 @@ defmodule Aecore.Chain.BlockValidation do
       txs_list,
       {[], chain_state},
       fn (tx, {valid_txs_list, chain_state_acc}) ->
-        {valid_chain_state, updated_chain_state} = validate_transaction_chainstate(tx, chain_state_acc, block_height)
+        {valid_chain_state, updated_chain_state} =
+          validate_transaction_chainstate(tx, chain_state_acc, block_height)
         if valid_chain_state do
           {valid_txs_list ++ [tx], updated_chain_state}
         else
@@ -126,7 +127,7 @@ defmodule Aecore.Chain.BlockValidation do
         %SignedTx{data: %DataTx{}} ->
           {true, ChainState.deduct_from_account_state!(chain_state,
                                                        tx.data.from_acc,
-                                                       -tx.data.fee,
+                                                       tx.data.fee,
                                                        tx.data.nonce)}
       end
     catch

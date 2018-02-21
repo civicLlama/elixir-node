@@ -3,10 +3,13 @@ defmodule  Aecore.Structures.DataTx do
   Aecore structure of a transaction data.
   """
 
-  alias Aecore.Structures.DataTx
   alias Aecore.Keys.Worker, as: Keys
 
-  @type t :: %DataTx{
+  @typedoc "Reason for the error"
+  @type reason :: String.t()
+
+  @typedoc "Structure of the main transaction wrapper"
+  @type t :: %__MODULE__{
     type: atom(),
     payload: any(),
     from_acc: binary(),
@@ -28,15 +31,39 @@ defmodule  Aecore.Structures.DataTx do
   defstruct [:type, :payload, :from_acc , :fee, :nonce]
   use ExConstructor
 
-  @spec create(atom(), map(), integer(), integer()) :: {:ok, DataTx.t()}
-  def create(type, payload, fee, nonce) do
-    {:ok, pubkey} = Keys.pubkey()
-    tx_data =
-      %DataTx{type: type,
-              payload: payload,
-              from_acc: pubkey,
-              fee: fee,
-              nonce: nonce}
-    Keys.sign_tx(tx_data)
+  @spec init(atom(), map(), binary(), integer(), integer()) :: {:ok, DataTx.t()}
+  def init(type, payload, from_acc, fee, nonce) do
+    {:ok,  %__MODULE__{type: type,
+                  payload: type.init(payload),
+                  from_acc: from_acc,
+                  fee: fee,
+                  nonce: nonce}}
   end
+
+  @spec is_valid(DataTx.t()) :: :ok | {:error, reason()}
+  def is_valid(%__MODULE__{type: type, payload: payload, fee: fee}) do
+    if fee >= 0 do
+      type.is_valid(payload)
+    else
+      {:error, "Fee not enough"}
+    end
+  end
+
+
+
+  def deduct_fee!(chain_state, account, fee, nonce) do
+    account_state = Map.get(chain_state, account, %{balance: 0, nonce: 0, locked: []})
+    cond do
+      account_state.balance - fee < 0 ->
+        throw {:error, "Negative balance"}
+
+      account_state.nonce >= nonce ->
+        throw {:error, "Nonce too small"}
+
+      true ->
+        new_balance = account_state.balance - fee
+        Map.put(chain_state, account, %{account_state | balance: new_balance})
+    end
+  end
+
 end

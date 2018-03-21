@@ -20,12 +20,9 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
           commitment: commitment_hash()
         }
 
-  @typedoc "Reason for the error"
-  @type reason :: String.t()
-
   @typedoc "Structure that holds specific transaction info in the chainstate.
   In the case of PreClaimTx we don't have a subdomain chainstate."
-  @type tx_type_state() :: %{}
+  @type tx_type_state() :: ChainState.naming()
 
   @typedoc "Structure of the Spend Transaction type"
   @type t :: %PreClaimTx{
@@ -56,7 +53,7 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
     true
   end
 
-  @spec create_commitment_hash(String.t(), binary()) :: binary()
+  @spec create_commitment_hash(String.t(), Naming.salt()) :: binary()
   def create_commitment_hash(name, name_salt) when is_binary(name_salt) do
     Hash.hash(Util.namehash(name) <> name_salt)
   end
@@ -75,7 +72,7 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
           block_height :: non_neg_integer(),
           ChainState.account(),
           tx_type_state()
-        ) :: {ChainState.accounts(), ChainState.naming()}
+        ) :: {ChainState.accounts(), tx_type_state()}
   def process_chainstate!(
         %PreClaimTx{} = tx,
         sender,
@@ -85,7 +82,7 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
         accounts,
         naming
       ) do
-    case preprocess_check(tx, accounts[sender], fee, nonce, block_height, naming) do
+    case preprocess_check(tx, accounts[sender], sender, fee, nonce, block_height, naming) do
       :ok ->
         new_senderount_state =
           accounts[sender]
@@ -101,6 +98,8 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
         updated_naming_chainstate =
           Map.put(naming, sender, %{account_naming | pre_claims: updated_naming_pre_claims})
 
+        # TODO remove pre_claims older 300 blocks
+
         {updated_accounts_chainstate, updated_naming_chainstate}
 
       {:error, _reason} = err ->
@@ -115,12 +114,13 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
   @spec preprocess_check(
           PreClaimTx.t(),
           ChainState.account(),
+          Wallet.pubkey(),
           non_neg_integer(),
           non_neg_integer(),
           block_height :: non_neg_integer(),
-          ChainState.naming()
-        ) :: :ok | {:error, reason()}
-  def preprocess_check(_tx, account_state, fee, nonce, _block_height, _naming) do
+          tx_type_state()
+        ) :: :ok | {:error, DataTx.reason()}
+  def preprocess_check(_tx, account_state, _sender, fee, nonce, _block_height, _naming) do
     cond do
       account_state.balance - fee < 0 ->
         {:error, "Negative balance"}
@@ -133,7 +133,7 @@ defmodule Aecore.Naming.Structures.PreClaimTx do
     end
   end
 
-  @spec deduct_fee(ChainState.account(), ChainState.naming()) :: ChainState.account()
+  @spec deduct_fee(ChainState.account(), tx_type_state()) :: ChainState.account()
   def deduct_fee(account_state, fee) do
     new_balance = account_state.balance - fee
     Map.put(account_state, :balance, new_balance)

@@ -49,15 +49,25 @@ defmodule Aecore.Structures.SpendTx do
   end
 
   @doc """
-  Checks wether the value that is send is not a negative number
+  Checks transactions internal contents validity
   """
-  @spec is_valid?(SpendTx.t()) :: boolean()
-  def is_valid?(%SpendTx{value: value}) do
-    if value >= 0 do
-      true
-    else
-      Logger.error("Value cannot be a negative number")
-      false
+  @spec is_valid?(SpendTx.t(), list(binary), integer()) :: boolean()
+  def is_valid?(%SpendTx{value: value}, from_accs, fee) do
+    cond do
+      value < 0 ->
+        Logger.error("Value cannot be a negative number")
+        false
+
+      fee <= 0 ->
+        Logger.error("Fee has to be > 0")
+        false
+
+      length(from_accs) != 1 ->
+        Logger.error("Invalid from_accs size")
+        false
+
+      true ->
+        true
     end
   end
 
@@ -73,30 +83,27 @@ defmodule Aecore.Structures.SpendTx do
   Changes the account state (balance) of the sender and receiver.
   """
   @spec process_chainstate!(
+          ChainState.chainstate(),
           SpendTx.t(),
-          binary(),
-          non_neg_integer(),
-          non_neg_integer(),
-          ChainState.account(),
-          tx_type_state()
+          list(binary()),
+          non_neg_integer()
         ) :: {ChainState.accounts(), tx_type_state()}
-  def process_chainstate!(%SpendTx{} = tx, from_acc, fee, nonce, accounts, %{}) do
-    case preprocess_check(tx, accounts[from_acc], fee, nonce, %{}) do
-      :ok ->
-        new_from_account_state =
-          accounts[from_acc]
-          |> deduct_fee(fee)
-          |> Account.transaction_out(tx.value * -1, nonce)
+  def process_chainstate!(chainstate, %SpendTx{} = tx, [from_acc], _fee) do
+    new_from_account_state =
+      chainstate.accounts[from_acc]
+      |> Account.transaction_in(tx.value * -1)
 
-        new_accounts = Map.put(accounts, from_acc, new_from_account_state)
+    new_to_account_state =
+      chainstate.accounts
+      |> Map.get(tx.to_acc, Account.empty())
+      |> Account.transaction_in(tx.value)
 
-        to_acc = Map.get(accounts, tx.to_acc, Account.empty())
-        new_to_account_state = Account.transaction_in(to_acc, tx.value)
-        {Map.put(new_accounts, tx.to_acc, new_to_account_state), %{}}
+    new_accounts =
+      chainstate.accounts
+      |> Map.put(from_acc, new_from_account_state)
+      |> Map.put(tx.to_acc, new_to_account_state)
 
-      {:error, _reason} = err ->
-        throw(err)
-    end
+    %{chainstate | accounts: new_accounts}
   end
 
   @doc """
@@ -106,26 +113,25 @@ defmodule Aecore.Structures.SpendTx do
   @spec preprocess_check(
           SpendTx.t(),
           ChainState.account(),
-          non_neg_integer(),
-          non_neg_integer(),
-          tx_type_state()
+          list(binary()),
+          non_neg_integer()
         ) :: :ok | {:error, String.t()}
-  def preprocess_check(tx, account_state, fee, nonce, %{}) do
-    cond do
-      account_state.balance - (fee + tx.value) < 0 ->
-        {:error, "Negative balance"}
-
-      account_state.nonce >= nonce ->
-        {:error, "Nonce too small"}
-
-      true ->
-        :ok
+  def preprocess_check(tx, chainstate, [from_acc], fee) do
+    if chainstate.accounts[from_acc].balance - (fee + tx.value) < 0 do
+      {:error, "Negative balance"}
+    else
+      :ok
     end
   end
 
-  @spec deduct_fee(ChainState.account(), non_neg_integer()) :: ChainState.account()
-  def deduct_fee(account_state, fee) do
-    new_balance = account_state.balance - fee
-    Map.put(account_state, :balance, new_balance)
+  @spec deduct_fee(ChainState.chainstate(), SpendTx.t(), list(binary()), non_neg_integer()) ::
+          ChainState.account()
+  def deduct_fee(chainstate, _tx, [from_acc], fee) do
+    new_accounts =
+      Map.update!(chainstate.accounts, from_acc, fn acc ->
+        Account.transaction_in(acc, fee * -1)
+      end)
+
+    %{chainstate | accounts: new_accounts}
   end
 end

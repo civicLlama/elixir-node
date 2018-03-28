@@ -67,6 +67,7 @@ defmodule Aecore.Naming.Structures.NameUpdateTx do
         client_ttl: client_ttl,
         pointers: _pointers
       }) do
+    # TODO validate hash byte size
     # TODO check pointers format
     valid_pointers_format = true
     valid_client_ttl = client_ttl <= Naming.get_client_ttl_limit()

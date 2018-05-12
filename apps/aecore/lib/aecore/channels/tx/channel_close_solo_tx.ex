@@ -78,7 +78,7 @@ defmodule Aecore.Channel.Tx.ChannelCloseSoloTx do
   def process_chainstate(
     accounts,
     channels,
-    _block_height,
+    block_height,
     %ChannelCloseMutalTx{state: state} = tx,
     data_tx
   ) do
@@ -87,7 +87,7 @@ defmodule Aecore.Channel.Tx.ChannelCloseSoloTx do
     #ChannelOffChainState.validate
 
     new_channels = Map.update!(channels, channel_id, fn channel ->
-      ChannelStateOnChain.apply_offchain(state)
+      ChannelStateOnChain.apply_offchain(channel, block_height, state)
     end)
 
     {:ok, {new_accounts, new_channels}}

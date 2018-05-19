@@ -131,6 +131,13 @@ defmodule Aecore.Channel.Tx.ChannelCloseSoloTx do
       channel == nil ->
         {:error, "Channel doesn't exist (already closed?)"}
 
+      !ChannelStateOnChain.active?(channel) ->
+        {:error, "Can't solo close active channel. Use slash."}
+
+      sender != ChannelStateOnChain.initiator_pubkey(channel)
+      && sender != ChannelStateOnChain.responder_pubkey(channel) ->
+        {:error, "Sender must be a party of the channel"}
+
       true ->
         ChannelStateOnChain.validate_slashing(channel, state)
     end

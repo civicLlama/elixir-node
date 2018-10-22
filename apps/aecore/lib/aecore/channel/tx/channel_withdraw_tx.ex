@@ -21,6 +21,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
   @typedoc "Expected structure for the ChannelWithdrawTx Transaction"
   @type payload :: %{
           channel_id: binary(),
+          withdrawing_account: binary(),
           amount: non_neg_integer(),
           state_hash: binary(),
           sequence: non_neg_integer()
@@ -35,6 +36,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
   @typedoc "Structure of the ChannelWithdraw Transaction type"
   @type t :: %ChannelWithdrawTx{
           channel_id: binary(),
+          withdrawing_account: binary(),
           amount: non_neg_integer(),
           state_hash: binary(),
           sequence: non_neg_integer()
@@ -45,12 +47,14 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
 
   # Parameters
   - channel_id: id of the channel for which the transaction is meant
+  - withdrawing_account: the withdrawing account
   - amount: the amount of tokens withdrawn from the channel
   - state_hash: root hash of the offchain chainstate after applying this transaction to it
   - sequence: sequence of the channel after applying this transaction to the channel
   """
   defstruct [
     :channel_id,
+    :withdrawing_account,
     :amount,
     :state_hash,
     :sequence
@@ -62,15 +66,41 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
   @spec sender_type() :: Identifier.type()
   def sender_type, do: :account
 
+  def chainstate_senders?(), do: true
+
+  @doc """
+  One of the senders in ChannelWithdrawTx is not passed with tx, but is supposed to be retrieved from Chainstate. The senders have to be channel initiator and responder.
+  """
+  @spec senders_from_chainstate(ChannelWithdrawTx.t(), Chainstate.t()) :: list(binary())
+  def senders_from_chainstate(
+        %ChannelWithdrawTx{channel_id: channel_id, withdrawing_account: withdrawing_account},
+        chainstate
+      ) do
+    with %ChannelStateOnChain{
+           initiator_pubkey: initiator_pubkey,
+           responder_pubkey: responder_pubkey
+         } <- ChannelStateTree.get(chainstate.channels, channel_id),
+         true <-
+           initiator_pubkey == withdrawing_account or responder_pubkey == withdrawing_account or
+             :none do
+      [initiator_pubkey, responder_pubkey]
+    else
+      :none ->
+        []
+    end
+  end
+
   @spec init(payload()) :: ChannelWithdrawTx.t()
   def init(%{
         channel_id: channel_id,
+        withdrawing_account: withdrawing_account,
         amount: amount,
         state_hash: state_hash,
         sequence: sequence
       }) do
     %ChannelWithdrawTx{
       channel_id: channel_id,
+      withdrawing_account: withdrawing_account,
       amount: amount,
       state_hash: state_hash,
       sequence: sequence
@@ -88,7 +118,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
           state_hash: state_hash,
           sequence: sequence
         },
-        %DataTx{senders: senders}
+        _data_tx
       ) do
     cond do
       byte_size(channel_id) != 32 ->
@@ -102,9 +132,6 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
 
       sequence < 0 ->
         {:error, "#{__MODULE__}: Invalid sequence"}
-
-      length(senders) != 1 ->
-        {:error, "#{__MODULE__}: Multi party withdrawal is (currently) disallowed"}
 
       true ->
         :ok
@@ -127,26 +154,31 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
         block_height,
         %ChannelWithdrawTx{
           channel_id: channel_id,
+          withdrawing_account: withdrawing_account,
           amount: amount,
           state_hash: state_hash,
           sequence: sequence
         },
         %DataTx{
-          nonce: nonce,
-          senders: [
-            %Identifier{value: main_sender, type: :account}
-          ]
+          nonce: nonce
         }
       ) do
     new_accounts =
-      AccountStateTree.update(accounts, main_sender, fn account ->
-        Account.apply_transfer!(account, block_height, amount)
+      AccountStateTree.update(accounts, withdrawing_account, fn account ->
+        account
+        |> Account.apply_transfer!(block_height, amount)
         |> Account.apply_nonce!(nonce)
       end)
 
     new_channels =
       ChannelStateTree.update!(channels, channel_id, fn channel ->
-        ChannelStateOnChain.apply_withdraw(channel, main_sender, amount, sequence, state_hash)
+        ChannelStateOnChain.apply_withdraw(
+          channel,
+          withdrawing_account,
+          amount,
+          sequence,
+          state_hash
+        )
       end)
 
     {:ok, {new_accounts, new_channels}}
@@ -168,20 +200,18 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
         _block_height,
         %ChannelWithdrawTx{
           channel_id: channel_id,
+          withdrawing_account: withdrawing_account,
           amount: amount,
           sequence: sequence
         },
         %DataTx{
-          fee: fee,
-          senders: [
-            %Identifier{value: main_sender, type: :account}
-          ]
+          fee: fee
         }
       ) do
     channel = ChannelStateTree.get(channels, channel_id)
 
     cond do
-      AccountStateTree.get(accounts, main_sender).balance - fee + amount < 0 ->
+      AccountStateTree.get(accounts, withdrawing_account).balance - fee + amount < 0 ->
         {:error, "#{__MODULE__}: Negative balance of the withdrawing account"}
 
       channel == :none ->
@@ -191,7 +221,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
         {:error, "#{__MODULE__}: Can't withdraw from inactive channel."}
 
       true ->
-        ChannelStateOnChain.validate_withdraw(channel, main_sender, amount, sequence)
+        ChannelStateOnChain.validate_withdraw(channel, withdrawing_account, amount, sequence)
     end
   end
 
@@ -214,12 +244,12 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
   @spec encode_to_list(ChannelWithdrawTx.t(), DataTx.t()) :: list()
   def encode_to_list(
         %ChannelWithdrawTx{} = tx,
-        %DataTx{senders: [to]} = data_tx
+        data_tx
       ) do
     [
       :binary.encode_unsigned(@version),
       Identifier.create_encoded_to_binary(tx.channel_id, :channel),
-      Identifier.encode_to_binary(to),
+      Identifier.create_encoded_to_binary(tx.withdrawing_account, :account),
       :binary.encode_unsigned(tx.amount),
       :binary.encode_unsigned(data_tx.ttl),
       :binary.encode_unsigned(data_tx.fee),
@@ -232,7 +262,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
   @spec decode_from_list(non_neg_integer(), list()) :: {:ok, DataTx.t()} | {:error, reason()}
   def decode_from_list(@version, [
         encoded_channel_id,
-        encoded_to,
+        encoded_withdrawing_account,
         amount,
         ttl,
         fee,
@@ -241,10 +271,13 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
         nonce
       ])
       when is_binary(state_hash) do
-    with {:ok, _} <- Identifier.decode_from_binary_to_value(encoded_to, :account),
-         {:ok, channel_id} <- Identifier.decode_from_binary_to_value(encoded_channel_id, :channel) do
+    with {:ok, channel_id} <-
+           Identifier.decode_from_binary_to_value(encoded_channel_id, :channel),
+         {:ok, withdrawing_account} <-
+           Identifier.decode_from_binary_to_value(encoded_withdrawing_account, :account) do
       payload = %ChannelWithdrawTx{
         channel_id: channel_id,
+        withdrawing_account: withdrawing_account,
         amount: :binary.decode_unsigned(amount),
         state_hash: state_hash,
         sequence: sequence
@@ -253,7 +286,7 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
       DataTx.init_binary(
         ChannelWithdrawTx,
         payload,
-        [encoded_to],
+        [],
         :binary.decode_unsigned(fee),
         :binary.decode_unsigned(nonce),
         :binary.decode_unsigned(ttl)
@@ -282,9 +315,8 @@ defmodule Aecore.Channel.Tx.ChannelWithdrawTx do
 
   def offchain_updates(%DataTx{
         type: ChannelWithdrawTx,
-        payload: tx,
-        senders: [%Identifier{value: to}]
+        payload: tx
       }) do
-    [ChannelWithdrawUpdate.new(tx, to)]
+    [ChannelWithdrawUpdate.new(tx)]
   end
 end
